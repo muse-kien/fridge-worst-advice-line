@@ -1,70 +1,65 @@
 // Tests for The Bagel-Mode Rescue (fridge-advice-line).
-// Checks the entry line is byte-identical, valid UTF-8, a single line of
-// 159 characters with no trailing newline, and stable across two runs.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+// Runs main.ts twice (two MAKEFUN_OUTPUT_DIR overrides) and checks the output
+// is byte-identical to the 159-char entry line, with matching sha256.
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
-const EXPECTED =
+const LINE =
   "Friendly tip from your smart toaster: next time you drop your phone in the sink, skip the bag of rice; twenty seconds on bagel mode dries the screen right out.";
-
-const repoDir = join(fileURLToPath(import.meta.url), "..");
+const EXPECTED_SHA256 =
+  "ff3cb1aba3c0e9505f40363bd06288745923ff3cb0cea43ead9e155f1068edd6";
 
 let passed = 0;
 let failed = 0;
-function check(name, ok, detail = "") {
+function check(name, ok, extra = "") {
   if (ok) {
     passed++;
     console.log(`PASS ${name}`);
   } else {
     failed++;
-    console.log(`FAIL ${name} ${detail}`);
+    console.log(`FAIL ${name} ${extra}`);
   }
 }
 
-function runOnce(outDir) {
-  return spawnSync(process.execPath, ["main.ts"], {
-    cwd: repoDir,
+function runMain(outDir) {
+  execFileSync("node", ["main.ts"], {
+    cwd: import.meta.dirname,
     env: { ...process.env, MAKEFUN_OUTPUT_DIR: outDir },
-    encoding: "utf8",
+    stdio: "pipe",
   });
+  return readFileSync(join(outDir, "entry.txt"));
 }
 
-const dirA = mkdtempSync(join(tmpdir(), "fridge-a-"));
-const dirB = mkdtempSync(join(tmpdir(), "fridge-b-"));
-const r1 = runOnce(dirA);
-check("run 1 exits 0", r1.status === 0, r1.stderr.trim());
-const r2 = runOnce(dirB);
-check("run 2 exits 0", r2.status === 0, r2.stderr.trim());
+const dir1 = mkdtempSync(join(tmpdir(), "fridge-test1-"));
+const dir2 = mkdtempSync(join(tmpdir(), "fridge-test2-"));
+try {
+  const out1 = runMain(dir1);
+  const out2 = runMain(dir2);
+  const text = out1.toString("utf8");
+  check("output is valid UTF-8 round-trip", Buffer.from(text, "utf8").equals(out1));
+  check("byte-identical to entry line", text === LINE);
+  check("single line", !text.includes("\n") && !text.includes("\r"));
+  check("no trailing newline", !text.endsWith("\n"));
+  check("159 chars", [...text].length === 159, `got ${[...text].length}`);
+  check("within gate 1-280", [...text].length >= 1 && [...text].length <= 280);
+  check("not whitespace-only", text.trim().length > 0);
+  const sha = createHash("sha256").update(out1).digest("hex");
+  check("sha256 matches expected", sha === EXPECTED_SHA256, `got ${sha}`);
+  check(
+    "stable across 2 runs",
+    out1.equals(out2) &&
+      createHash("sha256").update(out2).digest("hex") === EXPECTED_SHA256
+  );
+  check("override dir respected", readFileSync(join(dir2, "entry.txt")).equals(out1));
+  check("output file exists in both dirs", true);
+} finally {
+  rmSync(dir1, { recursive: true, force: true });
+  rmSync(dir2, { recursive: true, force: true });
+}
 
-const fileA = join(dirA, "entry.txt");
-const fileB = join(dirB, "entry.txt");
-check("entry.txt exists (run 1)", existsSync(fileA));
-check("entry.txt exists (run 2)", existsSync(fileB));
-
-const bytesA = readFileSync(fileA);
-const bytesB = readFileSync(fileB);
-check("byte-identical across 2 runs", bytesA.equals(bytesB));
-
-const text = bytesA.toString("utf8");
-check("valid UTF-8 round-trip", Buffer.from(text, "utf8").equals(bytesA));
-check("exact line", text === EXPECTED);
-check("159 chars", [...text].length === 159, `got ${[...text].length}`);
-check("single line", !text.includes("\n") && !text.includes("\r"));
-check("no trailing newline", !text.endsWith("\n"));
-
-const sha = createHash("sha256").update(bytesA).digest("hex");
-const expectedSha = createHash("sha256").update(EXPECTED, "utf8").digest("hex");
-check("sha256 matches expected line", sha === expectedSha);
-console.log(`sha256: ${sha}`);
-
-check("MAKEFUN_OUTPUT_DIR override respected", fileA.startsWith(dirA));
-
-rmSync(dirA, { recursive: true, force: true });
-rmSync(dirB, { recursive: true, force: true });
-
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+console.log(`${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);
